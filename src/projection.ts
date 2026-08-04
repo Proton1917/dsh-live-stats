@@ -1,18 +1,10 @@
 import { z } from 'zod'
-import type { Message, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, Message, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { EpochHeader, SessionEvent, SurfaceEvent } from '@deepseek-ai/dsh-session'
 import { isSurfaceEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { LiveTokenUsageProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
-import {
-  estimateAssistantBlockTokens,
-  estimateContentTokens,
-  estimateHeaderTokens,
-  estimateMessageTokens,
-  estimateTextBlockTokens,
-  estimateToolCallBlockTokens,
-} from './estimator.ts'
-import type { EstimatorSpec } from './estimator.ts'
+import type { TokenCounter } from './tokenizer.ts'
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -54,10 +46,10 @@ interface SurfaceNode {
 }
 
 type OutputBlock =
-  | { kind: 'text'; characters: number }
-  | { kind: 'reasoning'; characters: number }
-  | { kind: 'tool-call'; nameCharacters: number; argumentCharacters: number }
-  | { kind: 'fixed'; tokens: number }
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'tool-call'; id: Extract<ContentBlock, { type: 'tool-call' }>['id']; name: string; arguments: string }
+  | { type: 'fixed'; block: ContentBlock }
 
 interface ActiveStep {
   turn: number
@@ -66,6 +58,7 @@ interface ActiveStep {
   exact: boolean
   blocks: Array<OutputBlock | undefined>
   firstOutputTime?: number
+  firstOutputTokens?: number
   latestOutputTime?: number
 }
 
@@ -101,9 +94,9 @@ function surfaceMessage(event: SurfaceEvent): Message {
 function applySurface(
   state: State,
   event: SurfaceEvent,
-  spec: EstimatorSpec,
+  counter: TokenCounter,
 ): Pick<State, 'surface' | 'surfaceTokens'> {
-  const tokens = estimateMessageTokens(surfaceMessage(event), spec)
+  const tokens = counter.countMessage(surfaceMessage(event))
   if (event.surfaceOp === 'append') {
     return {
       surface: [...state.surface, { seq: event.seq, tokens }],
@@ -133,7 +126,6 @@ function applySurface(
 function applyOutputChunk(
   blocks: Array<OutputBlock | undefined>,
   chunk: StreamChunk,
-  spec: EstimatorSpec,
 ): Array<OutputBlock | undefined> {
   const next = [...blocks]
   switch (chunk.type) {
@@ -141,8 +133,8 @@ function applyOutputChunk(
       if (chunk.text === '') return blocks
       const previous = next[chunk.index]
       next[chunk.index] = {
-        kind: 'text',
-        characters: (previous?.kind === 'text' ? previous.characters : 0) + chunk.text.length,
+        type: 'text',
+        text: (previous?.type === 'text' ? previous.text : '') + chunk.text,
       }
       return next
     }
@@ -150,8 +142,8 @@ function applyOutputChunk(
       if (chunk.text === '') return blocks
       const previous = next[chunk.index]
       next[chunk.index] = {
-        kind: 'reasoning',
-        characters: (previous?.kind === 'reasoning' ? previous.characters : 0) + chunk.text.length,
+        type: 'reasoning',
+        text: (previous?.type === 'reasoning' ? previous.text : '') + chunk.text,
       }
       return next
     }
@@ -159,56 +151,56 @@ function applyOutputChunk(
       if (chunk.name === undefined && chunk.argumentsDelta === '') return blocks
       const previous = next[chunk.index]
       next[chunk.index] = {
-        kind: 'tool-call',
-        nameCharacters: chunk.name?.length ?? (previous?.kind === 'tool-call' ? previous.nameCharacters : 0),
-        argumentCharacters: (previous?.kind === 'tool-call' ? previous.argumentCharacters : 0)
-          + chunk.argumentsDelta.length,
+        type: 'tool-call',
+        id: chunk.id,
+        name: chunk.name ?? (previous?.type === 'tool-call' ? previous.name : ''),
+        arguments: (previous?.type === 'tool-call' ? previous.arguments : '') + chunk.argumentsDelta,
       }
       return next
     }
     case 'block-end':
-      next[chunk.index] = { kind: 'fixed', tokens: estimateContentTokens([chunk.block], spec) }
+      next[chunk.index] = { type: 'fixed', block: chunk.block }
       return next
     default:
       return blocks
   }
 }
 
-function outputTokens(blocks: readonly (OutputBlock | undefined)[], spec: EstimatorSpec): number {
-  const tokens: number[] = []
+function outputTokens(blocks: readonly (OutputBlock | undefined)[], counter: TokenCounter): number {
+  const content: ContentBlock[] = []
   for (const block of blocks) {
     if (block === undefined) continue
-    switch (block.kind) {
-      case 'text':
-      case 'reasoning':
-        tokens.push(estimateTextBlockTokens(block.characters, spec))
-        break
-      case 'tool-call':
-        tokens.push(estimateToolCallBlockTokens(block.nameCharacters, block.argumentCharacters, spec))
-        break
-      case 'fixed':
-        tokens.push(block.tokens)
-        break
-    }
+    content.push(block.type === 'fixed' ? block.block : block)
   }
-  return estimateAssistantBlockTokens(tokens, spec)
+  return counter.countAssistantOutput(content)
+}
+
+function outputDeltaTokens(chunk: StreamChunk, counter: TokenCounter): number {
+  switch (chunk.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+      return counter.countText(chunk.text)
+    case 'tool-call-delta':
+      return counter.countText(chunk.name ?? '') + counter.countText(chunk.argumentsDelta)
+    default:
+      return 0
+  }
 }
 
 function rateOf(step: ActiveStep): number | undefined {
   if (step.firstOutputTime === undefined || step.latestOutputTime === undefined) return
+  if (step.firstOutputTokens === undefined) return
   const elapsedMs = step.latestOutputTime - step.firstOutputTime
-  if (elapsedMs <= 0 || step.buckets.outputTokens <= 0) return
-  return step.buckets.outputTokens * 1_000 / elapsedMs
+  const generatedTokens = step.buckets.outputTokens - step.firstOutputTokens
+  if (elapsedMs <= 0 || generatedTokens <= 0) return
+  return generatedTokens * 1_000 / elapsedMs
 }
 
-function exactStep(step: ActiveStep, usage: TokenUsage, time: number): ActiveStep {
+function exactStep(step: ActiveStep, usage: TokenUsage): ActiveStep {
   return {
     ...step,
     buckets: bucketsFrom(usage),
     exact: true,
-    ...(usage.outputTokens > 0
-      ? { firstOutputTime: step.firstOutputTime ?? time, latestOutputTime: time }
-      : {}),
   }
 }
 
@@ -235,7 +227,7 @@ function view(state: State): LiveTokenUsageProjection {
 
 /** Create the replayable live usage projection consumed by DSH Web and the TPS row. */
 export function createLiveTokenUsageProjectionDefinition(
-  spec: EstimatorSpec,
+  counter: TokenCounter,
 ): ProjectionDefinition<'liveTokenUsage', State> {
   return {
     key: 'liveTokenUsage',
@@ -258,7 +250,7 @@ export function createLiveTokenUsageProjectionDefinition(
             ...event.data,
             buckets: {
               ...zeroBuckets(),
-              uncachedInputTokens: estimateHeaderTokens(state.header, spec) + state.surfaceTokens,
+              uncachedInputTokens: counter.countHeader(state.header) + state.surfaceTokens,
             },
             exact: false,
             blocks: [],
@@ -273,7 +265,7 @@ export function createLiveTokenUsageProjectionDefinition(
               ...next.active,
               buckets: {
                 ...next.active.buckets,
-                uncachedInputTokens: estimateHeaderTokens(event.data.header, spec) + state.surfaceTokens,
+                uncachedInputTokens: counter.countHeader(event.data.header) + state.surfaceTokens,
               },
             },
           }),
@@ -281,20 +273,28 @@ export function createLiveTokenUsageProjectionDefinition(
       } else if (event.type === 'assistant/chunk' && next.active !== null) {
         const { chunk } = event.data
         if (chunk.type === 'usage') {
-          next = { ...next, active: exactStep(next.active, chunk.usage, event.time) }
+          next = { ...next, active: exactStep(next.active, chunk.usage) }
         } else {
-          const blocks = applyOutputChunk(next.active.blocks, chunk, spec)
+          const blocks = applyOutputChunk(next.active.blocks, chunk)
           if (blocks !== next.active.blocks) {
-            const tokens = outputTokens(blocks, spec)
+            const addedTokens = outputDeltaTokens(chunk, counter)
+            const tokens = chunk.type === 'block-end'
+              ? outputTokens(blocks, counter)
+              : next.active.buckets.outputTokens + addedTokens
+            const isOutputDelta = chunk.type === 'text-delta'
+              || chunk.type === 'reasoning-delta'
+              || chunk.type === 'tool-call-delta'
+            const advanced = isOutputDelta && addedTokens > 0
             next = {
               ...next,
               active: {
                 ...next.active,
                 blocks,
                 buckets: { ...next.active.buckets, outputTokens: tokens },
-                ...(tokens > 0
+                ...(advanced
                   ? {
                     firstOutputTime: next.active.firstOutputTime ?? event.time,
+                    firstOutputTokens: next.active.firstOutputTokens ?? tokens,
                     latestOutputTime: event.time,
                   }
                   : {}),
@@ -306,11 +306,8 @@ export function createLiveTokenUsageProjectionDefinition(
         next = {
           ...next,
           active: event.data.usage === undefined
-            ? {
-              ...next.active,
-              ...(next.active.buckets.outputTokens > 0 ? { latestOutputTime: event.time } : {}),
-            }
-            : exactStep(next.active, event.data.usage, event.time),
+            ? next.active
+            : exactStep(next.active, event.data.usage),
         }
       } else if (event.type === 'step/end' && next.active !== null) {
         const active = next.active
@@ -345,10 +342,10 @@ export function createLiveTokenUsageProjectionDefinition(
         }
       }
 
-      if (isSurfaceEvent(event)) next = { ...next, ...applySurface(next, event, spec) }
+      if (isSurfaceEvent(event)) next = { ...next, ...applySurface(next, event, counter) }
       return next
     },
     view,
-    stateVersion: 1,
+    stateVersion: 2,
   }
 }

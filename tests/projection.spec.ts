@@ -6,7 +6,7 @@ import SessionStore from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { LiveTokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
-import { apply, inject, resolveEstimatorConfig } from '../src/index.ts'
+import { apply, createDeepSeekTokenCounter, inject } from '../src/index.ts'
 
 afterEach(() => { vi.useRealTimers() })
 
@@ -33,19 +33,10 @@ function usageChunk(session: Session, usage: TokenUsage): number {
 }
 
 describe('liveTokenUsage projection', () => {
-  it('resolves configurable estimation parameters and rejects invalid values', () => {
-    expect(resolveEstimatorConfig({
-      charsPerToken: 2,
-      blockOverhead: 1,
-      roleOverhead: 3,
-    })).toEqual({
-      charsPerToken: 2,
-      blockOverhead: 1,
-      roleOverhead: 3,
-    })
-    expect(() => resolveEstimatorConfig({ charsPerToken: 0 })).toThrow('charsPerToken')
-    expect(() => resolveEstimatorConfig({ blockOverhead: 0.5 })).toThrow('blockOverhead')
-    expect(() => resolveEstimatorConfig({ unknown: 1 } as never)).toThrow('unknown config key')
+  it('uses the official tokenizer for streamed completion text', () => {
+    const counter = createDeepSeekTokenCounter()
+    expect(counter.countText('ok')).toBe(1)
+    expect(counter.countAssistantOutput([{ type: 'text', text: 'ok' }])).toBe(2)
   })
 
   it('updates input, output, and TPS per chunk, then accepts provider correction', async () => {
@@ -61,8 +52,13 @@ describe('liveTokenUsage projection', () => {
       header: { config: { provider: 'mock', model: 'mock' }, system: 'abcd' },
       reason: 'initial',
     })
+    const counter = createDeepSeekTokenCounter()
+    const inputTokens = counter.countMessage(createUserMessage({
+      content: [{ type: 'text', text: 'abcd' }],
+      source: { kind: 'user' },
+    })) + counter.countHeader({ config: { provider: 'mock', model: 'mock' }, system: 'abcd' })
     expect(projected(ctx, session)).toMatchObject({
-      uncachedInputTokens: 14,
+      uncachedInputTokens: inputTokens,
       outputTokens: 0,
       estimated: true,
     })
@@ -79,10 +75,12 @@ describe('liveTokenUsage projection', () => {
       step: 1,
       chunk: { type: 'text-delta', index: 0, text: 'efgh' },
     })
+    const firstTokens = counter.countText('abcd')
+    const streamedTokens = firstTokens + counter.countText('efgh')
     expect(projected(ctx, session)).toMatchObject({
-      outputTokens: 10,
+      outputTokens: streamedTokens,
       estimated: true,
-      tokensPerSecond: 10,
+      tokensPerSecond: streamedTokens - firstTokens,
     })
 
     vi.setSystemTime(4_000)
@@ -93,7 +91,40 @@ describe('liveTokenUsage projection', () => {
       cacheReadTokens: 80,
       cacheWriteTokens: 0,
       estimated: false,
-      tokensPerSecond: 15,
+      tokensPerSecond: 30 - firstTokens,
+    })
+  })
+
+  it('does not invent a TPS interval from terminal duplicate events', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    const { ctx, session } = await harness()
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/chunk', {
+      turn: 1,
+      step: 1,
+      chunk: { type: 'text-delta', index: 0, text: 'ok' },
+    })
+    vi.setSystemTime(2_000)
+    session.append('assistant/chunk', {
+      turn: 1,
+      step: 1,
+      chunk: { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } },
+    })
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 0,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      estimated: true,
+    })
+    usageChunk(session, { inputTokens: 10, outputTokens: 2 })
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      estimated: false,
     })
   })
 

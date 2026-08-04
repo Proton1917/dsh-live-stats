@@ -7,19 +7,19 @@ Input ~7.9K tok · Output ~12 tok
 TPS 31.4 tok/s
 ```
 
-`~` marks a heuristic estimate. Provider usage replaces the estimate when it arrives; exact cache accounting continues to come from DSH's durable token-usage projection. A retry replaces the prior estimate for that step, and an aborted turn removes its unsettled estimate.
+`~` marks a value that still includes the current request's input estimate. Streamed DeepSeek output is counted with the official tokenizer; provider usage replaces all provisional values when it arrives. Exact cache accounting continues to come from DSH's durable token-usage projection. A retry replaces the prior estimate for that step, and an aborted turn removes its unsettled estimate.
 
-The default estimator uses four characters per token, four framing tokens per content block, and four framing tokens per message. Deployments can tune all three values under the plugin's Cordis `config`:
+TPS is the number of tokens added after the first output sample divided by the elapsed time between the first and latest token-bearing stream events. Final usage, block-end, and assistant-message events correct counts but do not extend that interval. A one-sample response therefore has no TPS value instead of an artificial terminal-event rate.
+
+Load the plugin without estimator settings:
 
 ```yaml
 - insert:
     - id: live-stats
       name: '@dsh-external/live-stats'
-      config:
-        charsPerToken: 4
-        blockOverhead: 4
-        roleOverhead: 4
 ```
+
+The bundled tokenizer comes from DeepSeek's official tokenizer download. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for its source, checksums, and license references.
 
 ## Requirements
 

@@ -1,29 +1,23 @@
 import type { Context } from 'cordis'
 import z from 'schemastery'
 import type {} from '@deepseek-ai/dsh-session-projection'
-import { resolveEstimatorConfig } from './estimator.ts'
-import type { EstimatorConfig } from './estimator.ts'
 import { createLiveTokenUsageProjectionDefinition } from './projection.ts'
+import { createDeepSeekTokenCounter } from './tokenizer.ts'
 
 /** Services required by the host projection plugin. */
 export const inject = ['sessionProjections']
 
-/** Plugin configuration for provider-independent token estimation. */
-export type Config = EstimatorConfig
+/** Plugin configuration; no tunables are required by the provider tokenizer. */
+export type Config = Record<never, never>
 
 /** Runtime schema for {@link Config}. */
-export const Config: z<Config> = z.object({
-  charsPerToken: z.number().min(0.01).default(4),
-  blockOverhead: z.number().step(1).min(0).default(4),
-  roleOverhead: z.number().step(1).min(0).default(4),
-})
+export const Config: z<Config> = z.object({})
 
 /** Register the replayable live-token projection. */
-export function apply(ctx: Context, config: Config = {}): void {
-  const spec = resolveEstimatorConfig(config)
-  ctx.sessionProjections.register(createLiveTokenUsageProjectionDefinition(spec))
+export function apply(ctx: Context, _config: Config = {}): void {
+  ctx.sessionProjections.register(createLiveTokenUsageProjectionDefinition(createDeepSeekTokenCounter()))
 }
 
 export { createLiveTokenUsageProjectionDefinition } from './projection.ts'
-export { resolveEstimatorConfig } from './estimator.ts'
-export type { EstimatorConfig, EstimatorSpec } from './estimator.ts'
+export { createDeepSeekTokenCounter } from './tokenizer.ts'
+export type { TokenCounter } from './tokenizer.ts'
