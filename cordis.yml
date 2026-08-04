@@ -1,0 +1,3 @@
+- insert:
+    - id: live-stats
+      name: '@dsh-external/live-stats'
