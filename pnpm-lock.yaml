@@ -18,6 +18,9 @@ importers:
         specifier: ^4.4.3
         version: 4.4.3
     devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: link:../../deepseek-harness/vendor/cordis
+        version: link:../../deepseek-harness/vendor/cordis
       '@deepseek-ai/dsh-client-runtime':
         specifier: link:../../deepseek-harness/packages/client/runtime
         version: link:../../deepseek-harness/packages/client/runtime
@@ -34,8 +37,8 @@ importers:
         specifier: link:../../deepseek-harness/packages/core/session
         version: link:../../deepseek-harness/packages/core/session
       '@deepseek-ai/dsh-session-projection':
-        specifier: link:../../deepseek-harness/packages/session-projection/session-projection
-        version: link:../../deepseek-harness/packages/session-projection/session-projection
+        specifier: link:../../deepseek-harness/packages/session/session-projection
+        version: link:../../deepseek-harness/packages/session/session-projection
       '@deepseek-ai/dsh-token-meter':
         specifier: link:../../deepseek-harness/packages/llm/token-meter
         version: link:../../deepseek-harness/packages/llm/token-meter
@@ -48,9 +51,6 @@ importers:
       '@types/react':
         specifier: ~18.3.1
         version: 18.3.31
-      cordis:
-        specifier: link:../../deepseek-harness/vendor/cordis
-        version: link:../../deepseek-harness/vendor/cordis
       jsdom:
         specifier: ^26.0.0
         version: 26.1.0

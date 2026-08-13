@@ -1,4 +1,4 @@
-import type { Context } from 'cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import z from 'schemastery'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import { createLiveTokenUsageProjectionDefinition } from './projection.ts'

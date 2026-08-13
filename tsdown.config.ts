@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsdown'
 
-const CLIENT_ID = '@dsh-external/live-stats'
+const CLIENT_ID = '@proton1917/dsh-live-stats'
 
 export default defineConfig([
   {
@@ -24,7 +24,7 @@ export default defineConfig([
     sourcemap: true,
     deps: {
       neverBundle: [
-        'cordis',
+        '@deepseek-ai/cordis',
         'react',
         'react/jsx-runtime',
         '@deepseek-ai/dsh-client-runtime',
