@@ -21,3 +21,4 @@ export function apply(ctx: Context, _config: Config = {}): void {
 export { createLiveTokenUsageProjectionDefinition } from './projection.ts'
 export { createDeepSeekTokenCounter } from './tokenizer.ts'
 export type { TokenCounter } from './tokenizer.ts'
+export type { LiveTokenUsageProjection } from './types.ts'
